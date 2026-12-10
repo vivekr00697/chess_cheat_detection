@@ -1,9 +1,14 @@
-"""Label players via the Lichess API and write an anonymized dataset.
-status: 1 = flagged (tosViolation), 0 = open and unflagged, -1 = closed/unknown (dropped)."""
+"""Label players and create separate private-evaluation and public datasets.
+
+The private evaluation file contains pseudonymous player IDs and game IDs, never
+usernames. It is written locally and ignored by git. The public CSV contains neither
+player IDs nor game IDs.
+"""
 import time
-import requests
-import pandas as pd
 from pathlib import Path
+
+import pandas as pd
+import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 PROCESSED = ROOT / "data" / "processed"
@@ -11,64 +16,118 @@ CACHE = PROCESSED / "label_cache.csv"
 HEADERS = {"User-Agent": "chess-cheat-detector (learning project)"}
 BATCH = 300
 
+BASE_FEATURES = [
+    "elo", "avg_time", "time_spread", "avg_loss", "best_rate", "blunder_rate"
+]
+FULL_FEATURES = BASE_FEATURES + [
+    "time_cv", "median_loss", "max_best_streak", "loss_balanced", "loss_late"
+]
+
 
 def fetch_users(batch):
     while True:
         try:
-            r = requests.post("https://lichess.org/api/users",
-                              data=",".join(batch), headers=HEADERS, timeout=30)
+            response = requests.post(
+                "https://lichess.org/api/users",
+                data=",".join(batch),
+                headers=HEADERS,
+                timeout=30,
+            )
         except requests.exceptions.RequestException:
             print("Connection problem, retrying in 30 seconds...")
             time.sleep(30)
             continue
-        if r.status_code == 429:
+        if response.status_code == 429:
             print("Rate limited, waiting 60 seconds...")
             time.sleep(60)
             continue
-        r.raise_for_status()
-        return r.json()
+        response.raise_for_status()
+        return response.json()
 
 
 def main():
-    df = pd.read_csv(PROCESSED / "features_raw.csv")
-    names = sorted(df["player"].unique())
+    PROCESSED.mkdir(parents=True, exist_ok=True)
+    raw_path = PROCESSED / "features_raw.csv"
+    if not raw_path.exists():
+        raise FileNotFoundError(
+            f"{raw_path} is missing. Run src/build_features.py first."
+        )
 
+    df = pd.read_csv(raw_path)
+    required = set(FULL_FEATURES + ["player", "game_id"])
+    missing = sorted(required - set(df.columns))
+    if missing:
+        raise ValueError(f"Raw feature dataset is missing columns: {missing}")
+
+    df["player"] = df["player"].astype(str).str.strip().str.lower()
+    df["game_id"] = df["game_id"].astype(str).str.strip()
+    if (df["player"].isin(["", "?"])).any() or (df["game_id"].isin(["", "?"])).any():
+        raise ValueError("Raw data contains missing player or game identifiers.")
+    if df.duplicated(["player", "game_id"]).any():
+        raise ValueError("Raw data contains duplicate player-game rows.")
+
+    names = sorted(df["player"].unique())
     cache = {}
     if CACHE.exists():
         old = pd.read_csv(CACHE)
-        cache = dict(zip(old["player"], old["status"]))
-    todo = [n for n in names if n not in cache]
-    print(f"Players: {len(names)} | cached: {len(cache)} | to check: {len(todo)}")
+        if {"player", "status"}.issubset(old.columns):
+            old["player"] = old["player"].astype(str).str.strip().str.lower()
+            cache = dict(zip(old["player"], old["status"].astype(int)))
 
-    for i in range(0, len(todo), BATCH):
-        batch = todo[i:i + BATCH]
+    todo = [name for name in names if name not in cache]
+    print(f"Players: {len(names):,} | cached: {len(cache):,} | to check: {len(todo):,}")
+
+    for start in range(0, len(todo), BATCH):
+        batch = todo[start:start + BATCH]
         status = {}
-        for u in fetch_users(batch):
-            if u.get("tosViolation"):
-                status[u["id"]] = 1
-            elif u.get("disabled"):
-                status[u["id"]] = -1
+        for user in fetch_users(batch):
+            user_id = str(user.get("id", "")).lower()
+            if user.get("tosViolation"):
+                status[user_id] = 1
+            elif user.get("disabled"):
+                status[user_id] = -1
             else:
-                status[u["id"]] = 0
-        for n in batch:
-            cache[n] = status.get(n.lower(), -1)
-        pd.DataFrame({"player": list(cache), "status": list(cache.values())}).to_csv(CACHE, index=False)
-        print(f"Checked {min(i + BATCH, len(todo))} of {len(todo)}")
+                status[user_id] = 0
+
+        for name in batch:
+            cache[name] = status.get(name, -1)
+
+        pd.DataFrame({
+            "player": list(cache.keys()),
+            "status": list(cache.values()),
+        }).to_csv(CACHE, index=False)
+        print(f"Checked {min(start + BATCH, len(todo)):,} of {len(todo):,}")
         time.sleep(5)
 
     df["status"] = df["player"].map(cache)
-    df = df[df["status"] >= 0].copy()
+    df = df[df["status"].isin([0, 1])].copy()
+    if df.empty:
+        raise RuntimeError("No rows remain after removing unknown/closed accounts.")
+
     df["flagged"] = df["status"].astype(int)
     df = df.drop(columns="status")
-    df.to_csv(PROCESSED / "features_labeled.csv", index=False)
 
-    # Public version: no usernames, no game IDs
-    pub = df.copy()
-    pub["player_id"] = pub["player"].factorize()[0]
-    pub = pub.drop(columns=["player", "game_id"])
-    pub.to_csv(PROCESSED / "features_public.csv", index=False)
-    print("Rows:", len(pub))
-    print(pub["flagged"].value_counts())
+    # Stable pseudonymous player IDs, consistent across all rows for that player.
+    df["player_id"] = pd.factorize(df["player"], sort=True)[0].astype(int)
+
+    # Local-only evaluation data: identifiers are pseudonymous/public game IDs,
+    # and usernames are never included.
+    evaluation_columns = [
+        "game_id", "player_id", "flagged", "time_control"
+    ] + FULL_FEATURES
+    evaluation = df[evaluation_columns].copy()
+    evaluation.to_csv(PROCESSED / "features_evaluation.csv", index=False)
+
+    # Public model data intentionally excludes both identifiers.
+    public = df[FULL_FEATURES + ["time_control", "flagged"]].copy()
+    public.to_csv(PROCESSED / "features_public.csv", index=False)
+
+    print(f"Rows retained: {len(public):,}")
+    print(f"Players retained: {df['player_id'].nunique():,}")
+    print(f"Games retained: {df['game_id'].nunique():,}")
+    print(f"Label counts: {public['flagged'].value_counts().sort_index().to_dict()}")
+    print(f"Public dataset: {PROCESSED / 'features_public.csv'}")
+    print(f"Local evaluation dataset: {PROCESSED / 'features_evaluation.csv'}")
 
 
 if __name__ == "__main__":
