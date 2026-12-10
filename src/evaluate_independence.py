@@ -89,6 +89,9 @@ def load_data():
     labels_per_player = df.groupby("player_id")["flagged"].nunique()
     if (labels_per_player != 1).any():
         raise ValueError("At least one player has inconsistent account-level labels.")
+    players_per_game = df.groupby("game_id")["player_id"].nunique()
+    if (players_per_game > 2).any():
+        raise ValueError("At least one game_id is associated with more than two players.")
 
     features = df[FULL_FEATURES].apply(pd.to_numeric, errors="coerce")
     features = features.replace([np.inf, -np.inf], np.nan)
@@ -118,7 +121,7 @@ def connected_components(df):
         union("player:" + player, "game:" + game)
 
     roots = [find("player:" + player) for player in df["player_id"]]
-    codes, _ = pd.factorize(roots, sort=True)
+    codes, _ = pd.factorize(np.asarray(roots, dtype=object), sort=True)
     return pd.Series(codes, index=df.index, name="component_id")
 
 
