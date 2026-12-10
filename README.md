@@ -1,118 +1,149 @@
-# Detecting suspicious play on Lichess
+# Chess play-pattern research on Lichess
 
-A machine-learning pipeline that scores how engine-like a player's behavior looks in a
-game, using move accuracy and move-timing features, evaluated honestly on noisy real-world
-labels.
+A machine-learning research prototype that compares per-game chess behavior with a
+noisy, account-level Lichess label. It is **not a cheating detector, accusation tool,
+or basis for account enforcement**.
 
-> **This is a screening-aid experiment, not an accusation tool.** With a ROC AUC of about
-> 0.71, the model is far too weak to ban anyone. See [Limitations](#limitations).
+> **Important:** the target label is Lichess `tosViolation`, not a verified
+> chess-engine-cheating label. A positive label does not prove engine use, and an
+> unflagged account is not verified honest.
 
-## Problem
+## What the pipeline does
 
-Online chess platforms must find players who secretly use engines. A false accusation is
-costly, so any automated system should only prioritize accounts for human review. I wanted
-to see how much signal exists in features that can be computed from a single game.
+1. Reads evaluated Lichess PGN games and builds one row per player per game.
+2. Looks up each player's current Lichess account status.
+3. Drops accounts marked disabled/closed when their violation status is unknown.
+4. Trains exploratory Logistic Regression and Random Forest models.
+5. Evaluates generalization under different grouping assumptions.
 
-## Data
+## Dataset and labels
 
-- **Games:** May 2026 evaluated Lichess games filtered to those involving accounts marked
-  `tosViolation` (dataset by [0x64RT](https://github.com/0x64RT/lichess_tosViolation_dataset),
-  derived from the Lichess open database, CC0). Evaluations and clock times come from the
-  PGN, so no engine had to be run.
-- **Labels:** each player's `tosViolation` status, checked through the Lichess API.
-  1 = flagged, 0 = open and unflagged, accounts that are closed are dropped as unknown.
-- **Size:** 36,296 player-game rows (22,169 flagged, 14,127 not flagged) from the first
-  20,000 games of the file.
-- The published `data/processed/features_public.csv` contains no usernames or game IDs.
+The PGN source is the May 2026 evaluated Lichess game dataset from
+[0x64RT/lichess_tosViolation_dataset](https://github.com/0x64RT/lichess_tosViolation_dataset).
+The feature script reads at most the first 20,000 games.
 
-## Method
+The label script checks current account status through the Lichess public API:
 
-1. **Features per player per game** (first 10 plies skipped): average and median
-   centipawn loss, best-move rate, blunder rate, loss in balanced positions, loss in the
-   last third of the game, time per move, time spread, and time spread relative to the
-   average (`time_cv`). Time per move accounts for the clock increment.
-2. **Split by player**, so no player appears in both training and test data.
-3. **Models:** logistic regression (scaled features) and a random forest
-   (`min_samples_leaf=30`).
-4. **Checks:** a feature ablation, permutation importance, and AUC within each time-control
-   group.
+- `1`: account currently has `tosViolation` set.
+- `0`: account is not disabled and has no `tosViolation` flag returned.
+- Disabled/closed accounts: treated as unknown and excluded.
 
-## Results
+This status is checked at data-preparation time, not at the time of each game.
+Consequently, some games from accounts flagged later may predate the violation.
+The labels are noisy and do not establish cheating.
 
-| Model | ROC AUC |
-|---|---|
-| Logistic regression (all features) | 0.656 |
-| Random forest (baseline features) | 0.686 |
-| **Random forest (all features)** | **0.709** |
+### Data files
 
-AUC inside each game speed (random forest, all features):
+- `features_raw.csv`: local intermediate file containing usernames and game IDs.
+- `features_labeled.csv`: historical/local intermediate data; do not publish.
+- `features_evaluation.csv`: local-only evaluation data with pseudonymous player IDs
+  and game IDs, but no usernames. This file is ignored by git.
+- `features_public.csv`: published feature data with a pseudonymous `player_id`,
+  but no usernames or game IDs.
 
-| Bullet | Blitz | Rapid+ |
-|---|---|---|
-| 0.661 | 0.682 | 0.744 |
+Do not commit raw PGNs, username-bearing files, API caches, or the local evaluation CSV.
 
-![ROC curves](reports/figures/roc_curves.png)
-![Feature importance](reports/figures/feature_importance.png)
+## Features
 
-**Takeaways**
+Features are computed separately for White and Black. The first 10 plies are skipped.
+The model uses:
 
-- Engineered features add about 0.02 AUC over the baseline features with identical model
-  settings.
-- Timing relative to its average (`time_cv`) and late-game accuracy carried more signal
-  than plain average accuracy. Rating (`elo`) also matters, because what counts as
-  accurate depends on the player's level.
-- The signal is clearest in slower games, where engine help shows more.
-- A feature I expected to help (the longest streak of near-perfect moves) did not.
-- Full reasoning behind each choice is in [docs/decision_log.md](docs/decision_log.md).
+- Rating (`elo`)
+- Move-time mean, standard deviation, and coefficient of variation
+- Average and median centipawn loss
+- Best-move and blunder rates
+- Longest streak of very low centipawn loss
+- Loss in balanced positions and in the final third of the game
 
-## What I learned
+Move time accounts for the clock increment. Rows without enough move-time or evaluation
+observations are excluded.
 
-Early on, logistic regression and a random forest scored the same (AUC about 0.64), which
-told me the limit was the data, not the algorithm. Auditing the labels showed that closed
-accounts had been counted as honest, because Lichess hides the violation field for them.
-Removing them improved the forest. Averaging each player's games looked promising but
-failed: honest players appear in the file mostly as one-off opponents of flagged accounts,
-so the number of games per player leaked the label.
+## Validation: three different questions
 
-## Limitations
+Run `python src/evaluate_independence.py` after rebuilding the data. It evaluates the
+same three model variants using repeated stratified grouped folds:
 
-- **Noisy labels.** The dataset has no ban dates, so some games from flagged accounts are
-  honest games from before the account started cheating.
-- **Unflagged is not verified honest.** Some undetected cheaters sit in the negative class.
-- **Selection bias.** The file only contains games involving a flagged account, so
-  honest players are mostly opponents of cheaters, and the 62% flagged share is not the
-  real-world rate. PR AUC is not reported for this reason.
-- **Weak model.** AUC of about 0.71 means many honest players would be flagged.
-- **One train/test split.** I did not compute confidence intervals, so differences of
-  about 0.02 AUC may be within noise.
-- **Timing is ambiguous.** `time_cv` can reflect premoving or time-scramble habits and
-  not engine use.
-- **Subset of the data.** Only the first 20,000 games of the file were used.
+1. **Player-disjoint:** no player appears in both train and test. A game can still
+   overlap because the opponent's row may be assigned to the other side.
+2. **Game-disjoint:** no game appears in both train and test. A player can still appear
+   in different folds through different games.
+3. **Player-and-game-disjoint:** groups connected components of the bipartite
+   player-game graph. This prevents both player and game overlap. It may be infeasible
+   to create five stratified folds if the dataset forms too few large connected
+   components. If so, the script reports that limitation instead of silently using a
+   weaker split.
+
+Results are written to `reports/independence_metrics.json`. The three protocols answer
+different generalization questions, so their AUC values are not interchangeable.
+Fold standard deviations are descriptive variation, not formal confidence intervals.
+
+The older `src/evaluate_grouped_cv.py` script evaluates player-disjoint validation only.
+It is retained to reproduce the earlier experiment; it does not establish game-level
+independence. `src/train_evaluate.py` also produces a historical single player-grouped
+holdout report in `reports/metrics.json`.
+
+## Preliminary results from the earlier player-grouped experiment
+
+These are results from the repeated player-grouped evaluation on the published dataset,
+before the new local game-aware validation is run:
+
+| Model | Mean ROC-AUC | Fold standard deviation |
+|---|---:|---:|
+| Logistic Regression (all features) | 0.6458 | 0.0107 |
+| Random Forest (baseline features) | 0.6787 | 0.0105 |
+| Random Forest (all features) | 0.6976 | 0.0094 |
+
+These results are preliminary. The player-grouped protocol can still place opponent rows
+from the same game in different folds. Use `independence_metrics.json` to assess the
+additional protocols before making claims about generalization.
 
 ## Reproduce
 
+Use Python 3.9+ and install the dependencies:
+
 ```bash
 pip install -r requirements.txt
-# place lichess_db_standard_rated_2026-05_flagged_games.pgn in data/raw/
-python src/build_features.py    # PGN -> features_raw.csv
-python src/label_players.py     # Lichess API labels -> anonymized features_public.csv
-python src/train_evaluate.py    # models, figures, reports/metrics.json
 ```
 
-`label_players.py` calls the public Lichess API (rate-limited, with progress cached).
-
-## Structure
+Place the source PGN at:
 
 ```
-src/           pipeline scripts
-data/          raw PGN (not committed) and processed CSVs
-reports/       metrics.json and figures
-docs/          decision log
-experiments/   early exploratory scripts
+data/raw/lichess_db_standard_rated_2026-05_flagged_games.pgn
 ```
+
+Then run:
+
+```bash
+python src/build_features.py
+python src/label_players.py
+python src/evaluate_independence.py
+python src/train_evaluate.py
+python src/train_final.py
+streamlit run src/app.py
+```
+
+The label step calls the Lichess API and caches account lookups in a local file. Respect
+Lichess API rate limits. Re-running the label step uses cached statuses; delete the cache
+only if you intentionally want to refresh account labels.
+
+## Limitations
+
+- **Target mismatch:** `tosViolation` is an account-level Terms of Service flag, not
+  confirmation of chess-engine use.
+- **Temporal label leakage/noise:** current account status is applied to historical
+  games without ban dates.
+- **Selection bias:** the source dataset is selected around flagged accounts. Its class
+  prevalence is not the prevalence of cheating on Lichess.
+- **Unflagged is not verified honest:** undetected violations may remain in the negative
+  class.
+- **Behavioral ambiguity:** timing and accuracy patterns can reflect playing style,
+  premoving, time trouble, rating, or game context.
+- **Limited sample:** only the first 20,000 source games are processed.
+- **No enforcement use:** model scores are exploratory ranking signals within this
+  selected dataset, not calibrated real-world probabilities.
 
 ## Ethics
 
-Labeling real accounts as cheaters in public could harm people, so the repository publishes
-only anonymized data. The model is intended to prioritize cases for human review, never to
-decide bans.
+Do not publish usernames next to model labels or use the output to accuse individual
+players. This project is for learning about feature engineering, model evaluation, and
+the limitations of noisy labels.
