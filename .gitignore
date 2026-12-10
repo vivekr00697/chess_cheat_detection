@@ -1,8 +1,10 @@
 data/raw/
 data/processed/*
 !data/processed/features_public.csv
+# Local-only evaluation file; contains pseudonymous player and game identifiers.
+data/processed/features_evaluation.csv
 *.pgn
 *.zst
 stockfish*/
 __pycache__/
-.venv/gir 
+.venv/

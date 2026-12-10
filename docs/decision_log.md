@@ -1,58 +1,87 @@
 # Decision log
 
-Each entry records a problem, what I checked, what I decided, and the effect. Numbers
-come from `reports/metrics.json` and from my development runs.
+This log records the project's data and modeling choices. Metrics from earlier
+experiments are historical and should not be interpreted as evidence of reliable
+real-world cheating detection.
 
 ## 1. Unit of analysis: one row per player per game
-Accuracy and timing features are computed per player per game, using the evaluations and
-clock times already stored in the PGN. This avoids running Stockfish myself.
+
+Accuracy and timing features are computed per player per game from PGN evaluations and
+clock times. This avoids running Stockfish during feature extraction.
 
 ## 2. Skipped the first 10 plies
-Opening theory makes everyone look accurate, so features start at ply 11.
+
+Opening theory makes many players look unusually accurate, so the first 10 plies are
+excluded from move-loss features.
 
 ## 3. Time per move accounts for the increment
-In games like 180+2 the clock goes up after each move, so thinking time is
-(previous clock - clock + increment). Without this, the times were wrong.
 
-## 4. Disabled accounts treated as unknown, not honest
-Problem: the first labeling marked any account without `tosViolation` as honest.
-Check: a profile lookup showed many of those accounts had `disabled = True`, and Lichess
-hides the violation field for closed accounts.
-Decision: label them unknown and drop them (775 players).
-Effect: random forest ROC AUC improved from about 0.64 to about 0.67 (development runs).
+For a game such as 180+2, estimated thinking time is previous clock minus current clock
+plus the increment. The feature extractor uses the player's previous clock reading.
 
-## 5. Split by player, never by row
-The same player appears in many rows. A random split would put the same player in train
-and test and reward memorizing players. All evaluation uses a split grouped by player.
+## 4. Disabled accounts treated as unknown, not unflagged
+
+Accounts that are disabled/closed are dropped when the API does not provide a usable
+violation status. They are not assigned the negative label.
+
+## 5. Player-level grouping is necessary but not sufficient
+
+Rows from the same player must not be split between training and test data. The
+player-grouped validation script enforces this. However, each game creates up to two
+player rows, so an opponent's row can place the same game in the other fold. Player
+grouping alone therefore does not guarantee game-level independence.
 
 ## 6. Per-player averaging was tried and rejected
-Idea: average each player's games to reduce noise.
-Result: only 314 honest players had 3+ games versus 2,501 flagged ones, because the source
-file only contains games involving flagged accounts. The number of games per player leaked
-the label (adding it raised AUC).
-Decision: keep per-game rows and report this as a dataset limitation.
+
+A previous experiment found that averaging each player's games changed the sample
+composition substantially: honest/unflagged accounts were often one-off opponents in
+the selected source data. The per-game unit was retained, while player identity is used
+only for grouping and leakage diagnostics.
 
 ## 7. Engineered features, with a controlled ablation
-Added time_cv, median_loss, max_best_streak, loss_balanced and loss_late.
-Same forest settings, baseline vs full feature set: ROC AUC 0.686 -> 0.709.
-Permutation importance: time_cv and elo were strongest, then loss_late and loss_balanced.
-max_best_streak and median_loss were close to zero (my expectation that engine users
-string together perfect moves did not hold up).
 
-## 8. Checked for a game-speed confound
-Flagged share was similar across bullet, blitz and rapid+ (60-63%). AUC inside each speed
-group was 0.661 / 0.682 / 0.744, so the model is not just learning game speed. The signal
-is weakest in bullet, where premoves and time scrambles hide engine-like patterns.
+The earlier single-split experiment reported a modest AUC increase when adding
+`time_cv`, `median_loss`, `max_best_streak`, `loss_balanced`, and `loss_late`.
+The repeated player-grouped evaluation also showed a modest advantage for the full
+Random Forest feature set. These are preliminary results and require game-aware
+validation.
 
-## 9. Published only an anonymized dataset
-Raw usernames next to "flagged" labels stay out of the repository. The public CSV
-contains no usernames or game IDs.
+## 8. Game-speed confounding
 
-## 10. Tried to push AUC higher; gains were within noise
-Compared the random forest with rating- and speed-relative features and with histogram
-gradient boosting, using 5-fold cross-validation grouped by player (the test set was
-looked at once, for the winner only). CV AUC ranged from 0.692 to 0.697 with a fold spread
-of about 0.007-0.009, so no candidate was clearly better.
-Decision: keep the simpler random forest. Three unrelated changes all landing within noise
-suggests the limit is label quality (no ban dates, undetected cheaters among the
-negatives), not the model.
+Earlier exploratory results reported different AUCs across bullet, blitz, and rapid+
+games. Speed-specific performance is descriptive and may reflect sample composition,
+rating, or other confounders; it does not establish causal evidence of engine use.
+
+## 9. Separate public and local evaluation data
+
+The public CSV retains a pseudonymous `player_id` for player-grouped evaluation but
+contains no usernames or game IDs. The local-only `features_evaluation.csv` contains
+pseudonymous player IDs and game IDs so overlap can be audited. It is ignored by git.
+Raw usernames and account-label mappings remain local.
+
+## 10. Labels describe current account status, not game-time behavior
+
+The Lichess API is queried during data preparation. The source does not provide the
+violation start date for this project, so a historical game may predate the account
+flag. Also, `tosViolation` is broader than a verified engine-use label. The model's
+target is therefore explicitly described as an account-level Lichess violation flag.
+
+## 11. Compare three validation protocols
+
+The new `src/evaluate_independence.py` reports:
+
+- Player-disjoint folds, which test generalization to unseen players but may split a
+  game's two player rows.
+- Game-disjoint folds, which keep game rows together but may include the same player
+  in train and test through other games.
+- Connected-component folds on the player-game bipartite graph, which keep both
+  players and games disjoint. This strict protocol may be infeasible if the graph has
+  too few independent components.
+
+The script reports infeasibility instead of silently weakening the split. The three
+protocols answer different questions and should be reported separately.
+
+## 12. Intended use
+
+The demo is an educational research prototype. Scores are not calibrated probabilities
+of cheating and must not be used for accusations, moderation, or bans.
