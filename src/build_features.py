@@ -19,6 +19,13 @@ def white_cp(node):
     return None if ev is None else ev.white().score(mate_score=10000)
 
 
+def parse_elo(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
 def longest_streak(losses):
     best = current = 0
     for value in losses:
@@ -109,7 +116,7 @@ def main():
                 rows.append({
                     "game_id": game_id,
                     "player": player,
-                    "elo": int(headers.get(elo_key, 0) or 0),
+                    "elo": parse_elo(headers.get(elo_key, 0)),
                     "time_control": headers["TimeControl"],
                     "avg_time": round(mean_time, 2),
                     "time_spread": round(statistics.stdev(player_times), 2),
