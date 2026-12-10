@@ -1,8 +1,8 @@
-"""Label players and create separate private-evaluation and public datasets.
+"""Label players and create local-evaluation and public model datasets.
 
-The private evaluation file contains pseudonymous player IDs and game IDs, never
-usernames. It is written locally and ignored by git. The public CSV contains neither
-player IDs nor game IDs.
+The local evaluation file contains pseudonymous player IDs and game IDs, never
+usernames. It is ignored by git. The public CSV retains pseudonymous player IDs for
+player-grouped evaluation, but excludes usernames and game IDs.
 """
 import time
 from pathlib import Path
@@ -106,20 +106,18 @@ def main():
 
     df["flagged"] = df["status"].astype(int)
     df = df.drop(columns="status")
-
-    # Stable pseudonymous player IDs, consistent across all rows for that player.
     df["player_id"] = pd.factorize(df["player"], sort=True)[0].astype(int)
 
-    # Local-only evaluation data: identifiers are pseudonymous/public game IDs,
-    # and usernames are never included.
     evaluation_columns = [
         "game_id", "player_id", "flagged", "time_control"
     ] + FULL_FEATURES
-    evaluation = df[evaluation_columns].copy()
-    evaluation.to_csv(PROCESSED / "features_evaluation.csv", index=False)
+    df[evaluation_columns].to_csv(
+        PROCESSED / "features_evaluation.csv", index=False
+    )
 
-    # Public model data intentionally excludes both identifiers.
-    public = df[FULL_FEATURES + ["time_control", "flagged"]].copy()
+    # Keep the existing pseudonymous player_id for player-grouped evaluation.
+    # Never publish usernames or game IDs.
+    public = df[FULL_FEATURES + ["time_control", "player_id", "flagged"]].copy()
     public.to_csv(PROCESSED / "features_public.csv", index=False)
 
     print(f"Rows retained: {len(public):,}")
