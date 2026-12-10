@@ -107,6 +107,8 @@ def main():
     df["flagged"] = df["status"].astype(int)
     df = df.drop(columns="status")
     df["player_id"] = pd.factorize(df["player"], sort=True)[0].astype(int)
+    # Preserve the full labelled intermediate locally; it contains usernames.
+    df.to_csv(PROCESSED / "features_labeled.csv", index=False)
 
     evaluation_columns = [
         "game_id", "player_id", "flagged", "time_control"
