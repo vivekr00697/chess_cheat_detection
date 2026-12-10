@@ -6,7 +6,8 @@ Run after build_features.py and label_players.py:
     python src/evaluate_independence.py
 
 The local evaluation CSV contains pseudonymous player IDs and game IDs, but no
-usernames. It is ignored by git. The public CSV remains free of both identifiers.
+usernames. It is ignored by git. The public CSV retains player_id for grouped
+validation but excludes usernames and game IDs.
 """
 import json
 from pathlib import Path
