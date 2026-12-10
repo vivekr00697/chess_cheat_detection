@@ -228,7 +228,8 @@ if run and username.strip():
 
     col1, col2, col3 = st.columns(3)
     col1.metric("Average model score", f"{scores.mean():.2f}")
-    col2.metric("Typical unflagged rows", f"{reference['unflagged']:.2f}")
+    unflagged_reference = reference.get("unflagged", reference.get("honest"))
+    col2.metric("Typical unflagged rows", f"{unflagged_reference:.2f}")
     col3.metric("Typical flagged rows", f"{reference['flagged']:.2f}")
     st.caption(
         "Reference scores use a player-held-out split. They are descriptive "
@@ -242,7 +243,7 @@ if run and username.strip():
     st.subheader("Feature comparison")
     comparison = pd.DataFrame({
         "this player's games (mean)": features_df.mean(),
-        "typical unflagged": pd.Series(bundle["median_unflagged"]),
+        "typical unflagged": pd.Series(bundle.get("median_unflagged", bundle.get("median_honest"))),
         "typical flagged": pd.Series(bundle["median_flagged"]),
     }).round(2)
     st.dataframe(comparison, use_container_width=True)
