@@ -1,7 +1,7 @@
 data/raw/
 data/processed/*
 !data/processed/features_public.csv
-# Local-only file with pseudonymous player IDs and Lichess game IDs.
+# Local-only evaluation file; contains pseudonymous player and game identifiers.
 data/processed/features_evaluation.csv
 *.pgn
 *.zst
