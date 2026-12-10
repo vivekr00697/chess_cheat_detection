@@ -114,6 +114,7 @@ data/raw/lichess_db_standard_rated_2026-05_flagged_games.pgn
 Then run:
 
 ```bash
+python -m unittest discover -s tests
 python src/build_features.py
 python src/label_players.py
 python src/evaluate_independence.py
