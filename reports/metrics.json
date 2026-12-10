@@ -1,0 +1,25 @@
+{
+  "roc_auc": {
+    "Logistic regression (all features)": 0.656,
+    "Random forest (baseline features)": 0.686,
+    "Random forest (all features)": 0.709
+  },
+  "roc_auc_by_speed": {
+    "bullet": 0.661,
+    "blitz": 0.682,
+    "rapid+": 0.744
+  },
+  "feature_importance": {
+    "median_loss": -0.0012,
+    "max_best_streak": 0.0007,
+    "best_rate": 0.0011,
+    "blunder_rate": 0.0065,
+    "avg_time": 0.0073,
+    "time_spread": 0.0093,
+    "avg_loss": 0.015,
+    "loss_balanced": 0.0222,
+    "loss_late": 0.0245,
+    "elo": 0.0343,
+    "time_cv": 0.0372
+  }
+}

@@ -1,0 +1,77 @@
+import chess.pgn
+import statistics
+import pandas as pd
+from pathlib import Path
+
+FILENAME = "lichess_db_standard_rated_2026-05_flagged_games.pgn"
+MAX_GAMES = 20000     # start small; raise it later
+SKIP_PLIES = 10      # ignore opening theory
+
+path = Path(__file__).parent / FILENAME
+
+
+def white_cp(node):
+    ev = node.eval()
+    if ev is None:
+        return None
+    return ev.white().score(mate_score=10000)
+
+
+rows = []
+with open(path, encoding="utf-8") as f:
+    for _ in range(MAX_GAMES):
+        game = chess.pgn.read_game(f)
+        if game is None:
+            break
+        h = game.headers
+
+        try:
+            base, inc = [int(x) for x in h.get("TimeControl", "").split("+")]
+        except ValueError:
+            continue    # skip games without a normal time control
+
+        nodes = list(game.mainline())
+        if len(nodes) < 30:
+            continue
+
+        losses = {True: [], False: []}
+        times = {True: [], False: []}
+        prev_clock = {True: None, False: None}
+        prev_eval = None
+
+        board = game.board()
+        for i, node in enumerate(nodes):
+            mover = board.turn
+            clock = node.clock()
+            if clock is not None and prev_clock[mover] is not None:
+                times[mover].append(max(0, prev_clock[mover] - clock + inc))
+            prev_clock[mover] = clock
+
+            cur = white_cp(node)
+            if i >= SKIP_PLIES and cur is not None and prev_eval is not None:
+                loss = prev_eval - cur if mover else cur - prev_eval
+                losses[mover].append(max(0, min(loss, 1000)))
+            prev_eval = cur
+            board.push(node.move)
+
+        for side, name_key, elo_key in [(True, "White", "WhiteElo"),
+                                        (False, "Black", "BlackElo")]:
+            if len(losses[side]) < 8 or len(times[side]) < 8:
+                continue
+            l, t = losses[side], times[side]
+            rows.append({
+                "game_id": h.get("Site", "?").split("/")[-1],
+                "player": h.get(name_key, "?"),
+                "elo": int(h.get(elo_key, 0) or 0),
+                "time_control": h["TimeControl"],
+                "avg_time": round(statistics.mean(t), 2),
+                "time_spread": round(statistics.stdev(t), 2),
+                "avg_loss": round(statistics.mean(l), 1),
+                "best_rate": round(sum(x <= 5 for x in l) / len(l), 2),
+                "blunder_rate": round(sum(x >= 100 for x in l) / len(l), 2),
+            })
+
+df = pd.DataFrame(rows)
+print(df.shape)
+print(df.head(10).to_string())
+df.to_csv(Path(__file__).parent / "features_flagged_file.csv", index=False)
